@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Match Model</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#6b6b6b;--card:#f5f5f3;--line:#ddd;--pos:#0a7d3b;--neg:#b3261e;--acc:#1f5eff}
+@media(prefers-color-scheme:dark){:root{--bg:#161616;--fg:#eee;--mut:#9a9a9a;--card:#222;--line:#333;--pos:#4cd17f;--neg:#ff7a70;--acc:#7da2ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}h1{font-size:1.4rem;margin:.2em 0}h2{font-size:1rem;margin:0 0 8px}
+.sub,.note,small{color:var(--mut);font-size:.85rem}.card{background:var(--card);border-radius:10px;padding:12px;margin:12px 0;overflow-x:auto}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}label{font-size:.8rem;color:var(--mut);display:block}
+select,input,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px;width:100%}
+button{width:auto;cursor:pointer}table{width:100%;border-collapse:collapse}td,th{padding:5px 4px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+td input{width:72px}.pos{color:var(--pos);font-weight:600}.neg{color:var(--neg)}.banner{background:#fff3cd;color:#5c4400;padding:10px;border-radius:8px}
+.chips span,#fx button{display:inline-block;margin:2px 4px 2px 0;padding:3px 8px;border:1px solid var(--line);border-radius:12px;font-size:.85rem}
+</style>
+</head>
+<body><main>
+<h1>Match Model</h1><div class="sub" id="upd"></div>
+<div class="banner" id="demo" hidden>Demo data only. Run export_ratings.py (or the GitHub Action) to load real ratings.</div>
+<div class="card"><div class="row">
+<div><label for="lg">League</label><select id="lg"></select></div>
+<div><label for="h">Home</label><select id="h"></select></div>
+<div><label for="a">Away</label><select id="a"></select></div></div>
+<p><button id="sw">Swap teams</button></p><div id="fx"></div></div>
+<div id="msg" class="note"></div><div id="out"></div>
+<p class="note">Enter the odds your bookmaker offers to see the expected value (EV = probability &times; odds &minus; 1). Green means EV of 3% or more. The model uses past results only, so check injuries and lineups. These are estimates, not guarantees. 18+ only; gamble responsibly.</p>
+</main>
+<script>
+// ---- math ----
+const MAXG=10;
+function pois(l){const p=[Math.exp(-l)];for(let k=1;k<=MAXG;k++)p.push(p[k-1]*l/k);return p}
+function scoreMatrix(L,h,a){
+  const T=L.teams[h],U=L.teams[a];
+  const lh=Math.exp(L.c+L.home+T.att-U.dfn),la=Math.exp(L.c+U.att-T.dfn);
+  const x=pois(lh),y=pois(la),P=x.map(u=>y.map(v=>u*v));
+  P[0][0]*=1-lh*la*L.rho;P[0][1]*=1+lh*L.rho;P[1][0]*=1+la*L.rho;P[1][1]*=1-L.rho;
+  let s=0;P.forEach(r=>r.forEach(v=>s+=v));
+  return{P:P.map(r=>r.map(v=>v/s)),lh,la};
+}
+function sumW(P,f){let s=0;for(let i=0;i<P.length;i++)for(let j=0;j<P.length;j++)if(f(i,j))s+=P[i][j];return s}
+function ah(P,line){
+  const q=Math.abs(Math.round(line*4))%2===1,parts=q?[line-.25,line+.25]:[line];
+  let win=0,push=0,lose=0;
+  for(const L of parts){win+=sumW(P,(i,j)=>i-j+L>.01)/parts.length;push+=sumW(P,(i,j)=>Math.abs(i-j+L)<=.01)/parts.length;lose+=sumW(P,(i,j)=>i-j+L<-.01)/parts.length}
+  return{win,push,lose,fair:win>0?1+lose/win:Infinity};
+}
+// ---- end math ----
+const $=id=>document.getElementById(id);let D,cur=null;
+const pct=p=>(p*100).toFixed(1)+'%';
+const row=(lab,p,fair,w,l)=>`<tr><td>${lab}</td><td>${pct(p)}</td><td>${fair.toFixed(2)}</td><td><input type="number" inputmode="decimal" step="0.01" min="1" data-w="${w}" data-l="${l}"></td><td class="ev">&ndash;</td></tr>`;
+const head='<tr><th></th><th>Model</th><th>Fair</th><th>Your odds</th><th>EV</th></tr>';
+const simple=(lab,p)=>row(lab,p,1/p,p,1-p);
+function fill(sel,items){sel.innerHTML=items.map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}
+function ahTable(){
+  if(!cur)return;const{P,h,a}=cur,away=$('side')&&$('side').value==='a';let r='';
+  for(let L=-1.5;L<=1.5;L+=.25){
+    const x=ah(P,L),w=away?x.lose:x.win,l=away?x.win:x.lose,line=away?-L:L,f=w>0?1+l/w:Infinity;
+    r+=row(`${away?a:h} ${line>0?'+':''}${line} <small>(push ${pct(x.push)})</small>`,w,f,w,l);
+  }
+  $('ah').innerHTML=head+r;
+}
+function render(){
+  const L=D.leagues[$('lg').value],h=$('h').value,a=$('a').value;
+  if(!h||h===a){$('out').innerHTML='';$('msg').textContent='Pick two different teams.';cur=null;return}
+  $('msg').textContent='';const m=scoreMatrix(L,h,a),P=m.P;cur={P,h,a};
+  const d=sumW(P,(i,j)=>i===j),hw=sumW(P,(i,j)=>i>j),ov=sumW(P,(i,j)=>i+j>2),bt=sumW(P,(i,j)=>i>0&&j>0);
+  const sc=[];P.forEach((r,i)=>r.forEach((v,j)=>sc.push([i+'-'+j,v])));sc.sort((x,y)=>y[1]-x[1]);
+  $('out').innerHTML=`<div class="card"><h2>${h} v ${a}</h2><div class="note">Goal expectancy ${m.lh.toFixed(2)} &ndash; ${m.la.toFixed(2)}</div>
+  <div class="chips">${sc.slice(0,6).map(s=>`<span>${s[0]} &middot; ${pct(s[1])}</span>`).join('')}</div></div>
+  <div class="card"><h2>Match result</h2><table>${head}${simple(h,hw)}${simple('Draw',d)}${simple(a,1-hw-d)}</table></div>
+  <div class="card"><h2>Goals</h2><table>${head}${simple('Over 2.5',ov)}${simple('Under 2.5',1-ov)}${simple('BTTS yes',bt)}${simple('BTTS no',1-bt)}</table></div>
+  <div class="card"><h2>Asian Handicap</h2><p><select id="side" style="width:auto"><option value="h">${h}</option><option value="a">${a}</option></select></p><table id="ah"></table></div>`;
+  $('side').onchange=ahTable;ahTable();
+}
+function teams(){const L=D.leagues[$('lg').value],t=Object.keys(L.teams).map(x=>[x,x]);fill($('h'),t);fill($('a'),t);if(t[1])$('a').value=t[1][0];fixtures();render()}
+function fixtures(){
+  const f=(D.fixtures||[]).filter(x=>x.league===$('lg').value).slice(0,12);
+  $('fx').innerHTML=f.length?'<small>Upcoming (click to load)</small><br>'+f.map((x,i)=>`<button data-i="${i}">${x.home} v ${x.away} &middot; ${x.date.slice(5)}</button>`).join(''):'';
+  $('fx').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;$('h').value=f[i].home;$('a').value=f[i].away;render()};
+}
+document.addEventListener('input',e=>{
+  const t=e.target,w=t.dataset&&t.dataset.w;if(w===undefined)return;
+  const o=parseFloat(t.value),c=t.closest('tr').querySelector('.ev');
+  if(!(o>1)){c.textContent='\u2013';c.className='ev';return}
+  const ev=w*(o-1)-t.dataset.l;c.textContent=(ev*100).toFixed(1)+'%';c.className='ev '+(ev>=.03?'pos':ev<0?'neg':'');
+});
+fetch('ratings.json').then(r=>r.json()).then(j=>{
+  D=j;$('demo').hidden=!j.meta.demo;$('upd').textContent=j.meta.demo?'':'Ratings updated '+j.meta.generated.replace('T',' ').slice(0,16)+' UTC';
+  fill($('lg'),Object.entries(j.leagues).map(([k,v])=>[k,v.name]));
+  $('lg').onchange=teams;$('h').onchange=$('a').onchange=render;
+  $('sw').onclick=()=>{const x=$('h').value;$('h').value=$('a').value;$('a').value=x;render()};teams();
+}).catch(()=>{$('msg').textContent='Could not load ratings.json. If you opened this file directly, run "python -m http.server" in this folder and visit http://localhost:8000.'});
+</script></body></html>
